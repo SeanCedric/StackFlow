@@ -1,0 +1,11 @@
+{
+  "minecraft_club_loopable": {
+    "category": "master",
+    "sounds": [
+      {
+        "name": "stackflow:minecraft_club_loopable",
+        "stream": false
+      }
+    ]
+  }
+}
