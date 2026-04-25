@@ -4,6 +4,9 @@ StackFlow is a client-side Forge mod for Minecraft 1.20.1 focused on faster ches
 
 Current release: `1.0.0-beta.2+mc1.20.1`
 
+- CurseForge: [StackFlow on CurseForge](https://www.curseforge.com/minecraft/mc-mods/stackflow)
+- GitHub: [StackFlow source repository](https://github.com/SeanCedric/StackFlow)
+
 ## Highlights
 
 - Search bar for chests, large chests, and shulker boxes
