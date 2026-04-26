@@ -1,3 +1,8 @@
+// StackFlow
+// Copyright (c) 2026 Blue Lobster / SeanCedric
+// Licensed under the MIT License.
+// Original source: https://github.com/SeanCedric/StackFlow
+
 package net.sedric.stackflow.client;
 
 import java.util.ArrayList;

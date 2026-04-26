@@ -7,6 +7,19 @@ Current release: `1.0.0-beta.2+mc1.20.1`
 - CurseForge: [StackFlow on CurseForge](https://www.curseforge.com/minecraft/mc-mods/stackflow)
 - GitHub: [StackFlow source repository](https://github.com/SeanCedric/StackFlow)
 
+## Attribution
+
+- StackFlow is developed by Blue Lobster / SeanCedric.
+- Official CurseForge page: [https://www.curseforge.com/minecraft/mc-mods/stackflow](https://www.curseforge.com/minecraft/mc-mods/stackflow)
+- Official source repository: [https://github.com/SeanCedric/StackFlow](https://github.com/SeanCedric/StackFlow)
+- The project is licensed under the MIT License.
+- Forks, ports, redistributions, and modified versions are allowed under the MIT License, but they must keep the original copyright notice and MIT license text.
+- Forks or redistributions should clearly state what changed compared to the original project.
+
+## Branding and assets
+
+The StackFlow name, logo, CurseForge page text, screenshots, and Blue Lobster / SeanCedric branding are not automatically granted for reuse unless they are explicitly included in this repository under the MIT License.
+
 ## Highlights
 
 - Search bar for chests, large chests, and shulker boxes
