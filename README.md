@@ -2,7 +2,7 @@
 
 StackFlow is a client-side Forge mod for Minecraft 1.20.1 focused on faster chest and shulker inventory management through search, practical grouped sorting, quick-moving tools, and lightweight in-container controls.
 
-Current release: `1.0.0-beta.2+mc1.20.1`
+Current release: `1.0.0-beta.3+mc1.20.1`
 
 - CurseForge: [StackFlow on CurseForge](https://www.curseforge.com/minecraft/mc-mods/stackflow)
 - GitHub: [StackFlow source repository](https://github.com/SeanCedric/StackFlow)
@@ -27,10 +27,10 @@ The StackFlow name, logo, CurseForge page text, screenshots, and Blue Lobster / 
 - `A/Z` mode for simple alphabetical sorting
 - quick-moving matching items to your inventory
 - configurable chest-only hotkeys for sorting, mode cycling, moving search matches, and moving matching items
-- lightweight in-container controls for sorting and chest music
+- lightweight in-container controls for sorting and quick chest cleanup
+- inventory slot locking to protect items from dump actions
 - grouped sorting tuned around practical material families such as wood, stone, deepslate, bamboo, copper, quartz, sandstone, and nether building blocks
 - stronger enchanted variants sort above weaker or non-enchanted versions
-- debug tooltip info showing `tab`, `family`, `sortPriority`, `sortKey`, and `tags`
 
 ## Controls
 
@@ -40,8 +40,11 @@ The StackFlow name, logo, CurseForge page text, screenshots, and Blue Lobster / 
 - `*` in search to catch all chest items at once
 - `S` to sort
 - `C` to cycle sort mode
-- `M` to move all of the same hovered item
-- `Shift+M` to move matching items from your main inventory into the chest while leaving the hotbar alone
+- `D` to dump matching items from your main inventory into the chest
+- `Shift+D` to dump matching items including the hotbar
+- `Ctrl+click` or `Cmd+click` on a slot to move all of the same hovered item
+- `Dump` button to move matching items from your main inventory into the chest with a hover preview first
+- `Alt+click` on a chest or player inventory slot to toggle slot locking
 
 ## Sorting Notes
 
@@ -84,7 +87,7 @@ Important:
 
 - Client-side only
 - Current supported target: Minecraft Forge for `1.20.1`
-- This beta is focused on grouped sorting quality, chest-side move behavior, and search polish
+- This beta is focused on grouped sorting quality, chest-side move behavior, inventory protection, and search polish
 
 ## Tester Checklist
 
@@ -95,11 +98,16 @@ Useful things to test:
 - `Esc` behavior while the search bar is focused
 - `Enter` quick-move for search results
 - `*` catch-all search behavior
-- `S`, `C`, `M`, and `Shift+M` hotkeys while a chest is open
+- `S`, `C`, `D`, and `Shift+D` hotkeys while a chest is open
+- `Ctrl+click` / `Cmd+click` move-all-of-same-item behavior
 - difference between `GROUP` and `A/Z`
 - search matching by item name, item id/mod id, and classification metadata
-- search outlines and dimming in both chest and player inventory context
-- chest music toggle and volume buttons
+- search outlines and dimming in chest slots only
+- `Dump` hover preview showing which main-inventory items will move into the chest
+- `Shift+Dump` / `Shift+D` including the hotbar
+- `Alt+click` slot locking in both the chest and player inventory
+- locked slots being respected by sort and dump actions
+- hover tooltips for `Sort`, `Dump`, and sort mode buttons
 - whether items stay grouped logically according to `vanilla-items-classified.json`
 - whether block-shaped sorting feels natural for wood, polished stone variants, quartz, sandstone, deepslate, bamboo, copper, end stone, and nether brick families
 - whether wearable utility items feel sensible near armor-adjacent gear
@@ -114,7 +122,7 @@ Current likely follow-up work:
 
 ## Beta Status
 
-StackFlow is currently in its first beta phase. The core workflow is in place, and the current test updates are mainly focused on refining grouped sorting quality, in-container polish, and practical survival storage expectations.
+StackFlow is currently in beta. The core workflow is in place, and the current test updates are mainly focused on refining grouped sorting quality, in-container polish, inventory protection, and practical survival storage expectations.
 
 ## Development
 

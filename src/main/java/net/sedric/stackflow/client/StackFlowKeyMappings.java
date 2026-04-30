@@ -42,7 +42,7 @@ public final class StackFlowKeyMappings {
             "key.stackflow.move_all_of_same",
             KeyConflictContext.GUI,
             InputConstants.Type.KEYSYM,
-            GLFW.GLFW_KEY_M,
+            GLFW.GLFW_KEY_D,
             CATEGORY
     );
 

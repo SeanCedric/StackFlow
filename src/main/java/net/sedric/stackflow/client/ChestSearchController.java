@@ -8,19 +8,13 @@ package net.sedric.stackflow.client;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Properties;
+import java.util.Set;
 import java.util.WeakHashMap;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.resources.sounds.AbstractTickableSoundInstance;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
@@ -28,21 +22,16 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.sounds.SoundEvent;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.ShulkerBoxMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.util.RandomSource;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ScreenEvent;
-import net.minecraftforge.event.entity.player.ItemTooltipEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.loading.FMLPaths;
 import net.sedric.stackflow.StackFlowMod;
 import org.lwjgl.glfw.GLFW;
 
@@ -53,24 +42,13 @@ public final class ChestSearchController {
     private static final int SEARCH_BOX_HEIGHT = 14;
     private static final int SEARCH_BOX_MARGIN = 6;
     private static final int BUTTON_HEIGHT = 14;
-    private static final int MUSIC_BUTTON_WIDTH = 14;
-    private static final int VOLUME_BUTTON_WIDTH = 18;
     private static final int MODE_BUTTON_WIDTH = 38;
+    private static final int DUMP_BUTTON_WIDTH = 36;
     private static final int SORT_BUTTON_WIDTH = 28;
     private static final int BUTTON_SPACING = 4;
+    private static final int TOOLTIP_DELAY_TICKS = 48;
     private static final Map<Screen, ChestScreenState> SCREEN_STATES = new WeakHashMap<>();
-    private static final ResourceLocation CHEST_LOOP_SOUND_ID = ResourceLocation.fromNamespaceAndPath(StackFlowMod.MOD_ID, "minecraft_club_loopable");
-    private static final SoundEvent CHEST_LOOP_SOUND = SoundEvent.createVariableRangeEvent(CHEST_LOOP_SOUND_ID);
-    private static final Path CLIENT_SETTINGS_FILE = FMLPaths.CONFIGDIR.get().resolve("stackflow").resolve("client-ui.properties");
-    private static final float[] MUSIC_VOLUMES = {0.04F, 0.08F, 0.12F};
-    private static boolean musicEnabled;
-    private static int musicVolumeIndex;
-    private static Screen activeSoundScreen;
-    private static ContainerLoopSound activeContainerSound;
-
-    static {
-        loadClientSettings();
-    }
+    private static final Set<Integer> LOCKED_PLAYER_SLOTS = new HashSet<>();
 
     private ChestSearchController() {
     }
@@ -84,7 +62,6 @@ public final class ChestSearchController {
             return;
         }
 
-        ensureContainerLoop(event.getScreen(), containerScreen.getMenu());
         ChestScreenState state = createState(containerScreen);
         SCREEN_STATES.put(event.getScreen(), state);
         event.addListener(state.searchBox());
@@ -118,6 +95,7 @@ public final class ChestSearchController {
             }
 
             if (event.getKeyCode() == GLFW.GLFW_KEY_ESCAPE) {
+                state.searchBox().setValue("");
                 state.searchBox().setFocused(false);
                 event.setCanceled(true);
                 return;
@@ -135,7 +113,7 @@ public final class ChestSearchController {
         }
 
         if (matchesKeyMapping(StackFlowKeyMappings.SORT_CONTAINER, event.getKeyCode(), event.getScanCode())) {
-            sortContainer(containerScreen.getMenu(), getContainerSlotCount(containerScreen.getMenu()), state.sortMode());
+            sortContainer(containerScreen.getMenu(), getContainerSlotCount(containerScreen.getMenu()), state.sortMode(), state.lockedChestSlots());
             event.setCanceled(true);
             return;
         }
@@ -153,20 +131,9 @@ public final class ChestSearchController {
         }
 
         if (matchesKeyMapping(StackFlowKeyMappings.MOVE_ALL_OF_SAME, event.getKeyCode(), event.getScanCode())) {
-            if (Screen.hasShiftDown()) {
-                moveInventoryMatchesIntoContainer(containerScreen.getMenu());
-                event.setCanceled(true);
-                return;
-            }
-
-            int hoveredSlotIndex = findSlotIndexAt(containerScreen, currentMouseX(), currentMouseY());
-            if (hoveredSlotIndex >= 0) {
-                ItemStack hoveredStack = containerScreen.getMenu().slots.get(hoveredSlotIndex).getItem();
-                if (!hoveredStack.isEmpty()) {
-                    moveAllOfSameItem(containerScreen.getMenu(), hoveredSlotIndex, hoveredStack);
-                    event.setCanceled(true);
-                }
-            }
+            moveInventoryMatchesIntoContainer(containerScreen.getMenu(), state.sortMode(), Screen.hasShiftDown(), state.lockedChestSlots());
+            event.setCanceled(true);
+            return;
         }
     }
 
@@ -196,21 +163,26 @@ public final class ChestSearchController {
         }
 
         ChestScreenState state = SCREEN_STATES.get(event.getScreen());
-        if (state == null || event.getButton() != GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+        if (state == null) {
             return;
         }
 
-        if (isInside(event.getMouseX(), event.getMouseY(), state.musicButtonX(), state.controlY(), MUSIC_BUTTON_WIDTH, BUTTON_HEIGHT)) {
-            state.pressMusicButton(1.0F);
-            toggleMusic(event.getScreen(), containerScreen.getMenu());
-            event.setCanceled(true);
-            return;
+        if (isInventoryLockToggleClick(event.getButton())) {
+            int clickedSlotIndex = findSlotIndexAt(containerScreen, event.getMouseX(), event.getMouseY());
+            if (isContainerSlot(containerScreen.getMenu(), clickedSlotIndex)) {
+                state.toggleChestSlotLock(clickedSlotIndex);
+                event.setCanceled(true);
+                return;
+            }
+
+            if (isPlayerInventorySlot(containerScreen.getMenu(), clickedSlotIndex)) {
+                toggleInventorySlotLock(containerScreen.getMenu(), clickedSlotIndex);
+                event.setCanceled(true);
+                return;
+            }
         }
 
-        if (isInside(event.getMouseX(), event.getMouseY(), state.volumeButtonX(), state.controlY(), VOLUME_BUTTON_WIDTH, BUTTON_HEIGHT)) {
-            state.pressVolumeButton(1.0F);
-            cycleMusicVolume();
-            event.setCanceled(true);
+        if (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             return;
         }
 
@@ -221,9 +193,16 @@ public final class ChestSearchController {
             return;
         }
 
+        if (isInside(event.getMouseX(), event.getMouseY(), state.dumpButtonX(), state.controlY(), DUMP_BUTTON_WIDTH, BUTTON_HEIGHT)) {
+            state.pressDumpButton(1.0F);
+            moveInventoryMatchesIntoContainer(containerScreen.getMenu(), state.sortMode(), Screen.hasShiftDown(), state.lockedChestSlots());
+            event.setCanceled(true);
+            return;
+        }
+
         if (isInside(event.getMouseX(), event.getMouseY(), state.sortButtonX(), state.controlY(), SORT_BUTTON_WIDTH, BUTTON_HEIGHT)) {
             state.pressSortButton(1.0F);
-            sortContainer(containerScreen.getMenu(), getContainerSlotCount(containerScreen.getMenu()), state.sortMode());
+            sortContainer(containerScreen.getMenu(), getContainerSlotCount(containerScreen.getMenu()), state.sortMode(), state.lockedChestSlots());
             event.setCanceled(true);
             return;
         }
@@ -256,9 +235,19 @@ public final class ChestSearchController {
         }
 
         state.tickVisuals();
-        renderMusicButton(event.getGuiGraphics(), Minecraft.getInstance().font, state, event.getMouseX(), event.getMouseY());
-        renderVolumeButton(event.getGuiGraphics(), Minecraft.getInstance().font, state, event.getMouseX(), event.getMouseY());
+        ButtonHoverTarget hoveredButton = hoveredButton(state, event.getMouseX(), event.getMouseY());
+        state.updateHoveredButton(hoveredButton);
+        boolean includeHotbarInDump = hoveredButton == ButtonHoverTarget.DUMP && Screen.hasShiftDown();
+        boolean showDumpPreview = state.shouldShowTooltip(ButtonHoverTarget.DUMP, TOOLTIP_DELAY_TICKS);
+        renderDumpPreview(
+                event.getGuiGraphics(),
+                containerScreen,
+                containerScreen.getMenu(),
+                showDumpPreview,
+                includeHotbarInDump
+        );
         renderModeButton(event.getGuiGraphics(), Minecraft.getInstance().font, state, event.getMouseX(), event.getMouseY());
+        renderDumpButton(event.getGuiGraphics(), Minecraft.getInstance().font, state, event.getMouseX(), event.getMouseY());
         renderSortButton(event.getGuiGraphics(), Minecraft.getInstance().font, state, event.getMouseX(), event.getMouseY());
         renderSearchFilter(
                 event.getGuiGraphics(),
@@ -267,44 +256,14 @@ public final class ChestSearchController {
                 getContainerSlotCount(containerScreen.getMenu()),
                 state.searchBox().getValue()
         );
+        renderSearchPlaceholder(event.getGuiGraphics(), Minecraft.getInstance().font, state.searchBox());
+        renderLockedSlots(event.getGuiGraphics(), containerScreen, containerScreen.getMenu());
+        renderButtonTooltip(event.getGuiGraphics(), Minecraft.getInstance().font, state, hoveredButton, event.getMouseX(), event.getMouseY(), includeHotbarInDump);
     }
 
     @SubscribeEvent
     public static void onScreenClose(ScreenEvent.Closing event) {
-        stopContainerLoop(event.getScreen());
         SCREEN_STATES.remove(event.getScreen());
-    }
-
-    @SubscribeEvent
-    public static void onItemTooltip(ItemTooltipEvent event) {
-        if (!(Minecraft.getInstance().screen instanceof AbstractContainerScreen<?> containerScreen)) {
-            return;
-        }
-        if (!supportsSearch(containerScreen.getMenu())) {
-            return;
-        }
-
-        ItemClassificationDatabase.SortMetadata metadata = ItemClassificationDatabase.metadataFor(event.getItemStack());
-        if (event.getItemStack().isEmpty()) {
-            return;
-        }
-
-        event.getToolTip().add(Component.literal("StackFlow").withStyle(ChatFormatting.DARK_GRAY));
-        event.getToolTip().add(Component.literal(
-                "tab: " + metadata.tab() + " | family: " + metadata.family()
-        ).withStyle(ChatFormatting.GRAY));
-        event.getToolTip().add(Component.literal(
-                "priority: " + metadata.sortPriority()
-        ).withStyle(ChatFormatting.GRAY));
-        event.getToolTip().add(Component.literal(
-                "sortKey: " + metadata.sortKey()
-        ).withStyle(ChatFormatting.DARK_GRAY));
-
-        if (!metadata.tags().isEmpty()) {
-            event.getToolTip().add(Component.literal(
-                    "tags: " + String.join(", ", metadata.tags())
-            ).withStyle(ChatFormatting.DARK_GRAY));
-        }
     }
 
     private static ChestScreenState createState(AbstractContainerScreen<?> containerScreen) {
@@ -318,93 +277,16 @@ public final class ChestSearchController {
                 SEARCH_BOX_HEIGHT,
                 Component.literal("Search...")
         );
-        searchBox.setHint(Component.literal("Search..."));
+        searchBox.setHint(Component.empty());
         searchBox.setMaxLength(50);
         searchBox.setCanLoseFocus(true);
         searchBox.setBordered(true);
 
         int sortButtonX = containerScreen.getGuiLeft() + CHEST_GUI_WIDTH - SORT_BUTTON_WIDTH - SEARCH_BOX_MARGIN;
-        int modeButtonX = sortButtonX - BUTTON_SPACING - MODE_BUTTON_WIDTH;
-        int volumeButtonX = modeButtonX - BUTTON_SPACING - VOLUME_BUTTON_WIDTH;
-        int musicButtonX = volumeButtonX - BUTTON_SPACING - MUSIC_BUTTON_WIDTH;
+        int dumpButtonX = sortButtonX - BUTTON_SPACING - DUMP_BUTTON_WIDTH;
+        int modeButtonX = dumpButtonX - BUTTON_SPACING - MODE_BUTTON_WIDTH;
 
-        return new ChestScreenState(searchBox, controlY, musicButtonX, volumeButtonX, modeButtonX, sortButtonX, SortMode.DATABASE);
-    }
-
-    private static void ensureContainerLoop(Screen screen, AbstractContainerMenu menu) {
-        if (!musicEnabled || !supportsSearch(menu)) {
-            return;
-        }
-
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.getSoundManager() == null) {
-            return;
-        }
-
-        if (activeSoundScreen == screen && activeContainerSound != null && !activeContainerSound.isStopped()) {
-            return;
-        }
-
-        stopContainerLoop(activeSoundScreen);
-        activeSoundScreen = screen;
-        activeContainerSound = new ContainerLoopSound();
-        minecraft.getSoundManager().play(activeContainerSound);
-    }
-
-    private static void toggleMusic(Screen screen, AbstractContainerMenu menu) {
-        musicEnabled = !musicEnabled;
-        saveClientSettings();
-        if (!musicEnabled) {
-            stopContainerLoop(activeSoundScreen);
-            return;
-        }
-        ensureContainerLoop(screen, menu);
-    }
-
-    private static void cycleMusicVolume() {
-        musicVolumeIndex = (musicVolumeIndex + 1) % MUSIC_VOLUMES.length;
-        saveClientSettings();
-        if (activeContainerSound != null) {
-            activeContainerSound.setVolumeLevel(currentMusicVolume());
-        }
-    }
-
-    private static void stopContainerLoop(Screen screen) {
-        if (screen == null || activeSoundScreen != screen || activeContainerSound == null) {
-            return;
-        }
-
-        activeContainerSound.stopPlaying();
-        activeContainerSound = null;
-        activeSoundScreen = null;
-    }
-
-    private static void renderMusicButton(GuiGraphics guiGraphics, Font font, ChestScreenState state, double mouseX, double mouseY) {
-        renderButton(
-                guiGraphics,
-                font,
-                state.musicButtonX(),
-                state.controlY(),
-                MUSIC_BUTTON_WIDTH,
-                BUTTON_HEIGHT,
-                musicEnabled ? "M" : "X",
-                state.musicButtonAnimation(),
-                isInside(mouseX, mouseY, state.musicButtonX(), state.controlY(), MUSIC_BUTTON_WIDTH, BUTTON_HEIGHT)
-        );
-    }
-
-    private static void renderVolumeButton(GuiGraphics guiGraphics, Font font, ChestScreenState state, double mouseX, double mouseY) {
-        renderButton(
-                guiGraphics,
-                font,
-                state.volumeButtonX(),
-                state.controlY(),
-                VOLUME_BUTTON_WIDTH,
-                BUTTON_HEIGHT,
-                "V" + (musicVolumeIndex + 1),
-                state.volumeButtonAnimation(),
-                isInside(mouseX, mouseY, state.volumeButtonX(), state.controlY(), VOLUME_BUTTON_WIDTH, BUTTON_HEIGHT)
-        );
+        return new ChestScreenState(searchBox, controlY, modeButtonX, dumpButtonX, sortButtonX, SortMode.DATABASE);
     }
 
     private static void renderModeButton(GuiGraphics guiGraphics, Font font, ChestScreenState state, double mouseX, double mouseY) {
@@ -418,6 +300,20 @@ public final class ChestSearchController {
                 state.sortMode() == SortMode.DATABASE ? "GROUP" : "A/Z",
                 state.modeButtonAnimation(),
                 isInside(mouseX, mouseY, state.modeButtonX(), state.controlY(), MODE_BUTTON_WIDTH, BUTTON_HEIGHT)
+        );
+    }
+
+    private static void renderDumpButton(GuiGraphics guiGraphics, Font font, ChestScreenState state, double mouseX, double mouseY) {
+        renderButton(
+                guiGraphics,
+                font,
+                state.dumpButtonX(),
+                state.controlY(),
+                DUMP_BUTTON_WIDTH,
+                BUTTON_HEIGHT,
+                "Dump",
+                state.dumpButtonAnimation(),
+                isInside(mouseX, mouseY, state.dumpButtonX(), state.controlY(), DUMP_BUTTON_WIDTH, BUTTON_HEIGHT)
         );
     }
 
@@ -482,10 +378,13 @@ public final class ChestSearchController {
             int left = containerScreen.getGuiLeft() + slot.x;
             int top = containerScreen.getGuiTop() + slot.y;
             boolean inContainer = i < containerSlotCount;
+            if (!inContainer) {
+                continue;
+            }
             boolean matches = matchesQuery(slot.getItem(), query);
 
             if (matches) {
-                int outlineColor = inContainer ? 0xCCF2E7A0 : 0xAA8CC6FF;
+                int outlineColor = 0xCCF2E7A0;
                 guiGraphics.fill(left - 1, top - 1, left + 17, top, outlineColor);
                 guiGraphics.fill(left - 1, top + 16, left + 17, top + 17, outlineColor);
                 guiGraphics.fill(left - 1, top, left, top + 16, outlineColor);
@@ -493,15 +392,129 @@ public final class ChestSearchController {
                 continue;
             }
 
-            if (inContainer) {
-                guiGraphics.fill(left, top, left + 16, top + 16, 0xAA111111);
+            guiGraphics.fill(left, top, left + 16, top + 16, 0xAA111111);
+        }
+    }
+
+    private static void renderDumpPreview(
+            GuiGraphics guiGraphics,
+            AbstractContainerScreen<?> containerScreen,
+            AbstractContainerMenu menu,
+            boolean dumpButtonHovered,
+            boolean includeHotbar
+    ) {
+        if (!dumpButtonHovered) {
+            return;
+        }
+
+        int inventoryStart = getPlayerMainInventoryStart(menu);
+        int mainInventoryEnd = getPlayerMainInventoryEnd(menu);
+        int inventoryEnd = menu.slots.size();
+        boolean containerEmpty = isContainerCompletelyEmpty(menu);
+        for (int i = inventoryStart; i < inventoryEnd; i++) {
+            Slot slot = menu.slots.get(i);
+            int left = containerScreen.getGuiLeft() + slot.x;
+            int top = containerScreen.getGuiTop() + slot.y;
+            ItemStack stack = slot.getItem();
+            if (stack.isEmpty()) {
+                continue;
+            }
+            boolean slotIncluded = includeHotbar || i < mainInventoryEnd;
+            boolean moves = slotIncluded
+                    && !isLockedPlayerSlot(menu, i)
+                    && (containerEmpty || containerHasMatchingStack(menu, stack));
+
+            if (moves) {
+                int outlineColor = 0xCC8CE6A5;
+                guiGraphics.fill(left - 1, top - 1, left + 17, top, outlineColor);
+                guiGraphics.fill(left - 1, top + 16, left + 17, top + 17, outlineColor);
+                guiGraphics.fill(left - 1, top, left, top + 16, outlineColor);
+                guiGraphics.fill(left + 16, top, left + 17, top + 16, outlineColor);
             } else {
-                guiGraphics.fill(left, top, left + 16, top + 16, 0x55111111);
+                guiGraphics.fill(left, top, left + 16, top + 16, 0x66111111);
             }
         }
     }
 
-    private static void sortContainer(AbstractContainerMenu menu, int containerSlotCount, SortMode sortMode) {
+    private static void renderLockedSlots(
+            GuiGraphics guiGraphics,
+            AbstractContainerScreen<?> containerScreen,
+            AbstractContainerMenu menu
+    ) {
+        ChestScreenState state = SCREEN_STATES.get(containerScreen);
+        for (int i = 0; i < menu.slots.size(); i++) {
+            boolean locked = isPlayerInventorySlot(menu, i)
+                    ? isLockedPlayerSlot(menu, i)
+                    : state != null && state.isLockedChestSlot(i);
+            if (!locked) {
+                continue;
+            }
+
+            Slot slot = menu.slots.get(i);
+            int left = containerScreen.getGuiLeft() + slot.x;
+            int top = containerScreen.getGuiTop() + slot.y;
+            renderLockBadge(guiGraphics, left, top);
+        }
+    }
+
+    private static void renderLockBadge(GuiGraphics guiGraphics, int slotLeft, int slotTop) {
+        int accent = 0xE6D94A4A;
+        guiGraphics.fill(slotLeft - 1, slotTop - 1, slotLeft + 17, slotTop, accent);
+        guiGraphics.fill(slotLeft - 1, slotTop + 16, slotLeft + 17, slotTop + 17, accent);
+        guiGraphics.fill(slotLeft - 1, slotTop, slotLeft, slotTop + 16, accent);
+        guiGraphics.fill(slotLeft + 16, slotTop, slotLeft + 17, slotTop + 16, accent);
+    }
+
+    private static void renderSearchPlaceholder(GuiGraphics guiGraphics, Font font, EditBox searchBox) {
+        if (searchBox.isFocused() || !searchBox.getValue().isEmpty()) {
+            return;
+        }
+
+        float scale = 0.85F;
+        float inverseScale = 1.0F / scale;
+        guiGraphics.pose().pushPose();
+        guiGraphics.pose().scale(scale, scale, 1.0F);
+        guiGraphics.drawString(
+                font,
+                "Search...",
+                Math.round((searchBox.getX() + 4) * inverseScale),
+                Math.round((searchBox.getY() + 4) * inverseScale),
+                0x7FA0A0A0,
+                false
+        );
+        guiGraphics.pose().popPose();
+    }
+
+    private static void renderButtonTooltip(
+            GuiGraphics guiGraphics,
+            Font font,
+            ChestScreenState state,
+            ButtonHoverTarget hoveredButton,
+            double mouseX,
+            double mouseY,
+            boolean includeHotbarInDump
+    ) {
+        if (!state.shouldShowTooltip(hoveredButton, TOOLTIP_DELAY_TICKS)) {
+            return;
+        }
+
+        Component tooltip = null;
+        if (hoveredButton == ButtonHoverTarget.SORT) {
+            tooltip = Component.literal("Sort chest contents");
+        } else if (hoveredButton == ButtonHoverTarget.DUMP) {
+            tooltip = Component.literal(includeHotbarInDump
+                    ? "Move same items into the chest (including hotbar)"
+                    : "Move same items into the chest");
+        } else if (hoveredButton == ButtonHoverTarget.MODE) {
+            tooltip = Component.literal("Switch between grouped and alphabetical sorting");
+        }
+
+        if (tooltip != null) {
+            guiGraphics.renderTooltip(font, tooltip, (int) mouseX, (int) mouseY);
+        }
+    }
+
+    private static void sortContainer(AbstractContainerMenu menu, int containerSlotCount, SortMode sortMode, Set<Integer> lockedChestSlots) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.gameMode == null || minecraft.player == null) {
             return;
@@ -511,16 +524,29 @@ public final class ChestSearchController {
             ItemClassificationDatabase.reload();
         }
 
-        compactContainerStacks(menu, containerSlotCount, minecraft);
+        compactContainerStacks(menu, containerSlotCount, minecraft, lockedChestSlots);
 
-        List<SortEntry> currentEntries = new ArrayList<>(containerSlotCount);
+        List<Integer> unlockedSlots = new ArrayList<>(containerSlotCount);
         for (int i = 0; i < containerSlotCount; i++) {
-            currentEntries.add(new SortEntry(i, i, menu.slots.get(i).getItem().copy()));
+            if (!lockedChestSlots.contains(i)) {
+                unlockedSlots.add(i);
+            }
         }
+
+        if (unlockedSlots.size() < 2) {
+            return;
+        }
+
+        List<SortEntry> currentEntries = new ArrayList<>(unlockedSlots.size());
+        for (int i = 0; i < unlockedSlots.size(); i++) {
+            int slotIndex = unlockedSlots.get(i);
+            currentEntries.add(new SortEntry(slotIndex, i, menu.slots.get(slotIndex).getItem().copy()));
+        }
+
         List<SortEntry> sortedEntries = new ArrayList<>(currentEntries);
         sortedEntries.sort(sortMode.entryComparator());
 
-        for (int i = 0; i < containerSlotCount; i++) {
+        for (int i = 0; i < unlockedSlots.size(); i++) {
             SortEntry expected = sortedEntries.get(i);
             if (currentEntries.get(i) == expected) {
                 continue;
@@ -531,19 +557,27 @@ public final class ChestSearchController {
                 return;
             }
 
-            swapSlots(menu, i, swapIndex, minecraft);
+            swapSlots(menu, unlockedSlots.get(i), unlockedSlots.get(swapIndex), minecraft);
             Collections.swap(currentEntries, i, swapIndex);
         }
     }
 
-    private static void compactContainerStacks(AbstractContainerMenu menu, int containerSlotCount, Minecraft minecraft) {
+    private static void compactContainerStacks(AbstractContainerMenu menu, int containerSlotCount, Minecraft minecraft, Set<Integer> lockedChestSlots) {
         for (int targetIndex = 0; targetIndex < containerSlotCount; targetIndex++) {
+            if (lockedChestSlots.contains(targetIndex)) {
+                continue;
+            }
+
             ItemStack targetStack = menu.slots.get(targetIndex).getItem();
             if (targetStack.isEmpty() || targetStack.getCount() >= targetStack.getMaxStackSize()) {
                 continue;
             }
 
             for (int sourceIndex = targetIndex + 1; sourceIndex < containerSlotCount; sourceIndex++) {
+                if (lockedChestSlots.contains(sourceIndex)) {
+                    continue;
+                }
+
                 ItemStack sourceStack = menu.slots.get(sourceIndex).getItem();
                 if (sourceStack.isEmpty() || !StackDataHelper.sameItemData(targetStack, sourceStack)) {
                     continue;
@@ -650,33 +684,37 @@ public final class ChestSearchController {
         quickMovePlanned(menu, sourceSlots);
     }
 
-    private static void moveInventoryMatchesIntoContainer(AbstractContainerMenu menu) {
+    private static void moveInventoryMatchesIntoContainer(AbstractContainerMenu menu, SortMode sortMode, boolean includeHotbar, Set<Integer> lockedChestSlots) {
         int inventoryStart = getPlayerMainInventoryStart(menu);
-        int inventoryEnd = getPlayerMainInventoryEnd(menu);
+        int inventoryEnd = getPlayerInventoryEnd(menu, includeHotbar);
+        boolean containerEmpty = isContainerCompletelyEmpty(menu);
         List<Integer> sourceSlots = new ArrayList<>();
         for (int i = inventoryStart; i < inventoryEnd; i++) {
             ItemStack slotStack = menu.slots.get(i).getItem();
-            if (slotStack.isEmpty()) {
+            if (slotStack.isEmpty() || isLockedPlayerSlot(menu, i)) {
                 continue;
             }
 
-            if (containerHasMatchingStack(menu, slotStack)) {
+            if (containerEmpty || containerHasMatchingStack(menu, slotStack)) {
                 sourceSlots.add(i);
             }
         }
 
-        quickMovePlanned(menu, sourceSlots);
+        if (quickMovePlanned(menu, sourceSlots)) {
+            sortContainer(menu, getContainerSlotCount(menu), sortMode, lockedChestSlots);
+        }
     }
 
-    private static void quickMovePlanned(AbstractContainerMenu menu, List<Integer> sourceSlots) {
+    private static boolean quickMovePlanned(AbstractContainerMenu menu, List<Integer> sourceSlots) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.gameMode == null || minecraft.player == null || sourceSlots.isEmpty()) {
-            return;
+            return false;
         }
 
         int destinationStart = destinationRangeStart(menu, sourceSlots.get(0));
         int destinationEnd = destinationRangeEnd(menu, sourceSlots.get(0));
         List<Integer> orderedSlots = planQuickMoveOrder(menu, sourceSlots, destinationStart, destinationEnd);
+        boolean movedAny = false;
 
         for (int slotIndex : orderedSlots) {
             ItemStack before = menu.slots.get(slotIndex).getItem().copy();
@@ -696,7 +734,11 @@ public final class ChestSearchController {
             if (StackDataHelper.sameItemDataAndCount(before, after)) {
                 continue;
             }
+
+            movedAny = true;
         }
+
+        return movedAny;
     }
 
     private static List<Integer> planQuickMoveOrder(
@@ -836,6 +878,10 @@ public final class ChestSearchController {
         return Math.max(getPlayerMainInventoryStart(menu), menu.slots.size() - 9);
     }
 
+    private static int getPlayerInventoryEnd(AbstractContainerMenu menu, boolean includeHotbar) {
+        return includeHotbar ? menu.slots.size() : getPlayerMainInventoryEnd(menu);
+    }
+
     private static boolean containerHasMatchingStack(AbstractContainerMenu menu, ItemStack targetStack) {
         int containerSlotCount = getContainerSlotCount(menu);
         for (int i = 0; i < containerSlotCount; i++) {
@@ -846,12 +892,26 @@ public final class ChestSearchController {
         return false;
     }
 
+    private static boolean isContainerCompletelyEmpty(AbstractContainerMenu menu) {
+        int containerSlotCount = getContainerSlotCount(menu);
+        for (int i = 0; i < containerSlotCount; i++) {
+            if (!menu.slots.get(i).getItem().isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean isCatchAllQuery(String query) {
         return "*".equals(query);
     }
 
     private static boolean isInside(double mouseX, double mouseY, int x, int y, int width, int height) {
         return mouseX >= x && mouseX < x + width && mouseY >= y && mouseY < y + height;
+    }
+
+    private static boolean isInventoryLockToggleClick(int button) {
+        return button == GLFW.GLFW_MOUSE_BUTTON_LEFT && isAltDown();
     }
 
     private static boolean isSearchShortcut(int keyCode, int modifiers) {
@@ -874,6 +934,17 @@ public final class ChestSearchController {
         return minecraft.mouseHandler.ypos() * minecraft.getWindow().getGuiScaledHeight() / minecraft.getWindow().getScreenHeight();
     }
 
+    private static boolean isAltDown() {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.getWindow() == null) {
+            return false;
+        }
+
+        long window = minecraft.getWindow().getWindow();
+        return GLFW.glfwGetKey(window, GLFW.GLFW_KEY_LEFT_ALT) == GLFW.GLFW_PRESS
+                || GLFW.glfwGetKey(window, GLFW.GLFW_KEY_RIGHT_ALT) == GLFW.GLFW_PRESS;
+    }
+
     private static boolean isMoveAllModifierDown() {
         if (Screen.hasControlDown()) {
             return true;
@@ -891,6 +962,10 @@ public final class ChestSearchController {
 
     private static boolean supportsSearch(AbstractContainerMenu menu) {
         return menu instanceof ChestMenu || menu instanceof ShulkerBoxMenu;
+    }
+
+    private static boolean isPlayerInventorySlot(AbstractContainerMenu menu, int slotIndex) {
+        return slotIndex >= getContainerSlotCount(menu) && slotIndex < menu.slots.size();
     }
 
     private static int getContainerSlotCount(AbstractContainerMenu menu) {
@@ -923,33 +998,68 @@ public final class ChestSearchController {
         return value.trim().toLowerCase(Locale.ROOT);
     }
 
+    private static void toggleInventorySlotLock(AbstractContainerMenu menu, int slotIndex) {
+        int playerSlot = playerSlotIndex(menu, slotIndex);
+        if (playerSlot < 0) {
+            return;
+        }
+
+        if (!LOCKED_PLAYER_SLOTS.add(playerSlot)) {
+            LOCKED_PLAYER_SLOTS.remove(playerSlot);
+        }
+    }
+
+    private static boolean isLockedPlayerSlot(AbstractContainerMenu menu, int slotIndex) {
+        int playerSlot = playerSlotIndex(menu, slotIndex);
+        return playerSlot >= 0 && LOCKED_PLAYER_SLOTS.contains(playerSlot);
+    }
+
+    private static int playerSlotIndex(AbstractContainerMenu menu, int slotIndex) {
+        if (!isPlayerInventorySlot(menu, slotIndex)) {
+            return -1;
+        }
+        return slotIndex - getContainerSlotCount(menu);
+    }
+
+    private static ButtonHoverTarget hoveredButton(ChestScreenState state, double mouseX, double mouseY) {
+        if (isInside(mouseX, mouseY, state.sortButtonX(), state.controlY(), SORT_BUTTON_WIDTH, BUTTON_HEIGHT)) {
+            return ButtonHoverTarget.SORT;
+        }
+        if (isInside(mouseX, mouseY, state.dumpButtonX(), state.controlY(), DUMP_BUTTON_WIDTH, BUTTON_HEIGHT)) {
+            return ButtonHoverTarget.DUMP;
+        }
+        if (isInside(mouseX, mouseY, state.modeButtonX(), state.controlY(), MODE_BUTTON_WIDTH, BUTTON_HEIGHT)) {
+            return ButtonHoverTarget.MODE;
+        }
+        return ButtonHoverTarget.NONE;
+    }
+
     private static final class ChestScreenState {
         private final EditBox searchBox;
         private final int controlY;
-        private final int musicButtonX;
-        private final int volumeButtonX;
         private final int modeButtonX;
+        private final int dumpButtonX;
         private final int sortButtonX;
         private SortMode sortMode;
-        private float musicButtonAnimation;
-        private float volumeButtonAnimation;
         private float modeButtonAnimation;
+        private float dumpButtonAnimation;
         private float sortButtonAnimation;
+        private ButtonHoverTarget hoveredButton = ButtonHoverTarget.NONE;
+        private int hoveredButtonTicks;
+        private final Set<Integer> lockedChestSlots = new HashSet<>();
 
         private ChestScreenState(
                 EditBox searchBox,
                 int controlY,
-                int musicButtonX,
-                int volumeButtonX,
                 int modeButtonX,
+                int dumpButtonX,
                 int sortButtonX,
                 SortMode sortMode
         ) {
             this.searchBox = searchBox;
             this.controlY = controlY;
-            this.musicButtonX = musicButtonX;
-            this.volumeButtonX = volumeButtonX;
             this.modeButtonX = modeButtonX;
+            this.dumpButtonX = dumpButtonX;
             this.sortButtonX = sortButtonX;
             this.sortMode = sortMode;
         }
@@ -962,16 +1072,12 @@ public final class ChestSearchController {
             return controlY;
         }
 
-        private int musicButtonX() {
-            return musicButtonX;
-        }
-
-        private int volumeButtonX() {
-            return volumeButtonX;
-        }
-
         private int modeButtonX() {
             return modeButtonX;
+        }
+
+        private int dumpButtonX() {
+            return dumpButtonX;
         }
 
         private int sortButtonX() {
@@ -986,32 +1092,24 @@ public final class ChestSearchController {
             sortMode = sortMode == SortMode.DATABASE ? SortMode.ALPHABETICAL : SortMode.DATABASE;
         }
 
-        private void pressMusicButton(float strength) {
-            musicButtonAnimation = Math.max(musicButtonAnimation, strength);
-        }
-
-        private void pressVolumeButton(float strength) {
-            volumeButtonAnimation = Math.max(volumeButtonAnimation, strength);
-        }
-
         private void pressModeButton(float strength) {
             modeButtonAnimation = Math.max(modeButtonAnimation, strength);
+        }
+
+        private void pressDumpButton(float strength) {
+            dumpButtonAnimation = Math.max(dumpButtonAnimation, strength);
         }
 
         private void pressSortButton(float strength) {
             sortButtonAnimation = Math.max(sortButtonAnimation, strength);
         }
 
-        private float musicButtonAnimation() {
-            return musicButtonAnimation;
-        }
-
-        private float volumeButtonAnimation() {
-            return volumeButtonAnimation;
-        }
-
         private float modeButtonAnimation() {
             return modeButtonAnimation;
+        }
+
+        private float dumpButtonAnimation() {
+            return dumpButtonAnimation;
         }
 
         private float sortButtonAnimation() {
@@ -1019,10 +1117,39 @@ public final class ChestSearchController {
         }
 
         private void tickVisuals() {
-            musicButtonAnimation = decayAnimation(musicButtonAnimation);
-            volumeButtonAnimation = decayAnimation(volumeButtonAnimation);
             modeButtonAnimation = decayAnimation(modeButtonAnimation);
+            dumpButtonAnimation = decayAnimation(dumpButtonAnimation);
             sortButtonAnimation = decayAnimation(sortButtonAnimation);
+        }
+
+        private void updateHoveredButton(ButtonHoverTarget hoveredButton) {
+            if (this.hoveredButton == hoveredButton) {
+                hoveredButtonTicks++;
+                return;
+            }
+
+            this.hoveredButton = hoveredButton;
+            hoveredButtonTicks = hoveredButton == ButtonHoverTarget.NONE ? 0 : 1;
+        }
+
+        private boolean shouldShowTooltip(ButtonHoverTarget hoveredButton, int delayTicks) {
+            return hoveredButton != ButtonHoverTarget.NONE
+                    && this.hoveredButton == hoveredButton
+                    && hoveredButtonTicks >= delayTicks;
+        }
+
+        private void toggleChestSlotLock(int slotIndex) {
+            if (!lockedChestSlots.add(slotIndex)) {
+                lockedChestSlots.remove(slotIndex);
+            }
+        }
+
+        private boolean isLockedChestSlot(int slotIndex) {
+            return lockedChestSlots.contains(slotIndex);
+        }
+
+        private Set<Integer> lockedChestSlots() {
+            return lockedChestSlots;
         }
     }
 
@@ -1081,6 +1208,13 @@ public final class ChestSearchController {
         }
     }
 
+    private enum ButtonHoverTarget {
+        NONE,
+        MODE,
+        DUMP,
+        SORT
+    }
+
     private static int tabSortRank(String tab) {
         return switch (tab) {
             case "building" -> 10;
@@ -1111,44 +1245,6 @@ public final class ChestSearchController {
         return value * 0.82F;
     }
 
-    private static float currentMusicVolume() {
-        return MUSIC_VOLUMES[Math.max(0, Math.min(MUSIC_VOLUMES.length - 1, musicVolumeIndex))];
-    }
-
-    private static void loadClientSettings() {
-        musicEnabled = true;
-        musicVolumeIndex = 0;
-
-        if (!Files.exists(CLIENT_SETTINGS_FILE)) {
-            return;
-        }
-
-        Properties properties = new Properties();
-        try (InputStream input = Files.newInputStream(CLIENT_SETTINGS_FILE)) {
-            properties.load(input);
-            musicEnabled = Boolean.parseBoolean(properties.getProperty("musicEnabled", "true"));
-            musicVolumeIndex = Integer.parseInt(properties.getProperty("musicVolumeIndex", "0"));
-            musicVolumeIndex = Math.max(0, Math.min(MUSIC_VOLUMES.length - 1, musicVolumeIndex));
-        } catch (IOException | NumberFormatException ignored) {
-            musicEnabled = true;
-            musicVolumeIndex = 0;
-        }
-    }
-
-    private static void saveClientSettings() {
-        Properties properties = new Properties();
-        properties.setProperty("musicEnabled", Boolean.toString(musicEnabled));
-        properties.setProperty("musicVolumeIndex", Integer.toString(musicVolumeIndex));
-
-        try {
-            Files.createDirectories(CLIENT_SETTINGS_FILE.getParent());
-            try (OutputStream output = Files.newOutputStream(CLIENT_SETTINGS_FILE)) {
-                properties.store(output, "StackFlow client UI settings");
-            }
-        } catch (IOException ignored) {
-        }
-    }
-
     private static int blendColor(int start, int end, float t) {
         float mix = Math.max(0.0F, Math.min(1.0F, t));
         int a = blendChannel((start >>> 24) & 0xFF, (end >>> 24) & 0xFF, mix);
@@ -1160,41 +1256,5 @@ public final class ChestSearchController {
 
     private static int blendChannel(int start, int end, float t) {
         return Math.round(start + (end - start) * t);
-    }
-
-    private static final class ContainerLoopSound extends AbstractTickableSoundInstance {
-        private boolean stopped;
-
-        private ContainerLoopSound() {
-            super(CHEST_LOOP_SOUND, SoundSource.MASTER, RandomSource.create());
-            this.looping = true;
-            this.delay = 0;
-            this.relative = true;
-            this.volume = currentMusicVolume();
-            this.pitch = 1.0F;
-            this.x = 0;
-            this.y = 0;
-            this.z = 0;
-        }
-
-        @Override
-        public void tick() {
-            if (stopped) {
-                stop();
-            }
-        }
-
-        private void stopPlaying() {
-            this.stopped = true;
-        }
-
-        private void setVolumeLevel(float volume) {
-            this.volume = volume;
-        }
-
-        @Override
-        public boolean isStopped() {
-            return stopped;
-        }
     }
 }
